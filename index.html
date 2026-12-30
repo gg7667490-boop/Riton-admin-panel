@@ -1,0 +1,175 @@
+const LOCAL_AUTH_USERS_KEY = 'riton_admin_local_auth_v1';
+
+function loadLocalAuthUsers() {
+  try {
+    return JSON.parse(localStorage.getItem(LOCAL_AUTH_USERS_KEY) || '[]');
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveLocalAuthUsers(list) {
+  try {
+    localStorage.setItem(LOCAL_AUTH_USERS_KEY, JSON.stringify(list));
+  } catch (_) {}
+}
+
+function activateLocalSession(userObj, toastMsg) {
+  isLocalOwnerMode = true;
+  currentUser = { uid: userObj.uid };
+  userProfile = userObj;
+  showAuthFixBanner(false);
+  document.getElementById('authScreen').classList.add('hidden');
+  document.getElementById('appShell').classList.remove('hidden');
+  updateHeaderUI();
+  syncLocalState();
+  if (toastMsg) window.showToast(toastMsg, 'success');
+}
+
+window.enterLocalOwnerMode = (customUser = null) => {
+  const dbLocal = loadLocalDB();
+  const typedName = document.getElementById('regName')?.value.trim();
+  const typedEmail = (
+    document.getElementById('regEmail')?.value.trim() ||
+    document.getElementById('loginEmail')?.value.trim() ||
+    'ritonff6@gmail.com'
+  ).toLowerCase();
+
+  let owner = customUser || dbLocal.users.find(u => u.role === 'owner') || dbLocal.users[0];
+  if (!owner) {
+    owner = {
+      uid: 'local-owner-1',
+      name: typedName || 'Riton Ali',
+      email: typedEmail,
+      balance: 10000,
+      role: 'owner',
+      createdAt: Date.now()
+    };
+    dbLocal.users.push(owner);
+  } else {
+    if (typedName) owner.name = typedName;
+    if (!customUser && typedEmail) owner.email = typedEmail;
+    owner.role = 'owner';
+  }
+  saveLocalDB(dbLocal);
+  activateLocalSession(owner, 'Entered Local Owner Mode as ' + owner.name);
+};
+
+window.handleRegister = async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('regName').value.trim();
+  const email = document.getElementById('regEmail').value.trim().toLowerCase();
+  const pass = document.getElementById('regPass').value;
+
+  if (!email.includes('@')) {
+    return window.showToast('সঠিক ইমেইল ঠিকানা দিন।', 'error');
+  }
+  if (pass.length < 6) {
+    return window.showToast('পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।', 'error');
+  }
+
+  showAuthFixBanner(false);
+
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, pass);
+    const uid = cred.user.uid;
+    let hasOwner = false;
+    try {
+      const usersSnap = await getDocs(colUsers());
+      hasOwner = usersSnap.docs.some(d => d.data().role === 'owner');
+    } catch (_) {
+      hasOwner = true;
+    }
+    const role = hasOwner ? 'user' : 'owner';
+    await setDoc(docUser(uid), {
+      uid,
+      name,
+      email,
+      balance: role === 'owner' ? 10000 : 0,
+      role,
+      createdAt: Date.now()
+    });
+    window.showToast(
+      role === 'owner' ? 'Account created! You are the Main OWNER.' : 'Account created successfully!',
+      'success'
+    );
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'auth/operation-not-allowed' || String(err?.message || '').includes('operation-not-allowed')) {
+      const authUsers = loadLocalAuthUsers();
+      const existing = authUsers.find(u => u.email === email);
+      const isFirst = authUsers.length === 0;
+      const newUser = existing || {
+        uid: isFirst ? 'local-owner-1' : 'local-user-' + Date.now(),
+        name: name || 'Reseller',
+        email,
+        pass,
+        balance: isFirst ? 10000 : 0,
+        role: isFirst ? 'owner' : 'user',
+        createdAt: Date.now()
+      };
+      if (!existing) {
+        authUsers.push(newUser);
+        saveLocalAuthUsers(authUsers);
+      }
+
+      const dbLocal = loadLocalDB();
+      if (!dbLocal.users.some(u => u.uid === newUser.uid)) {
+        dbLocal.users.push({
+          uid: newUser.uid,
+          name: newUser.name,
+          email: newUser.email,
+          balance: newUser.balance,
+          role: newUser.role,
+          createdAt: newUser.createdAt
+        });
+        saveLocalDB(dbLocal);
+      }
+
+      activateLocalSession(
+        newUser,
+        'Firebase Email/Password বন্ধ থাকায় Local Mode-এ অ্যাকাউন্ট চালু হয়েছে।'
+      );
+      return;
+    }
+
+    handleAuthError(err, 'Registration failed');
+  }
+};
+
+window.handleLogin = async (e) => {
+  e.preventDefault();
+  const email = document.getElementById('loginEmail').value.trim().toLowerCase();
+  const pass = document.getElementById('loginPass').value;
+  showAuthFixBanner(false);
+
+  try {
+    await signInWithEmailAndPassword(auth, email, pass);
+    window.showToast('Welcome back to RITON ADMIN PANEL!', 'success');
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'auth/operation-not-allowed' || String(err?.message || '').includes('operation-not-allowed')) {
+      const authUsers = loadLocalAuthUsers();
+      const matched = authUsers.find(u => u.email === email && u.pass === pass);
+      if (matched) {
+        activateLocalSession(matched, 'Logged in via Local Mode!');
+        return;
+      }
+      const dbLocal = loadLocalDB();
+      const fallbackOwner = dbLocal.users[0] || {
+        uid: 'local-owner-1',
+        name: 'Riton Ali',
+        email,
+        balance: 10000,
+        role: 'owner',
+        createdAt: Date.now()
+      };
+      fallbackOwner.email = email;
+      saveLocalDB(dbLocal);
+      activateLocalSession(fallbackOwner, 'Firebase বন্ধ থাকায় Local Owner Mode-এ লগইন হয়েছে।');
+      return;
+    }
+
+    handleAuthError(err, 'Invalid credentials');
+  }
+};
